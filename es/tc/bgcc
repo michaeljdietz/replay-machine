@@ -1,0 +1,2 @@
+#!/bin/sh
+exec arm-linux-gnueabihf-gcc --sysroot=/root/rp/root -nostdinc -isystem /usr/lib/gcc-cross/arm-linux-gnueabihf/13/include -isystem /root/rp/root/usr/include/arm-linux-gnueabihf -isystem /root/rp/root/usr/include -B/root/rp/root/usr/lib/arm-linux-gnueabihf -w "$@"

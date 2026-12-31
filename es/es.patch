@@ -1,0 +1,1363 @@
+--- a/es-app/src/CollectionSystemManager.cpp
++++ b/es-app/src/CollectionSystemManager.cpp
+@@ -1,4 +1,9 @@
+ #include "CollectionSystemManager.h"
++#include <cstdlib>
++#include <errno.h>
++#include <unistd.h>
++#include "Sound.h"
++#include "CabView.h"
+ 
+ #include "components/TextListComponent.h"
+ #include "guis/GuiInfoPopup.h"
+@@ -488,6 +493,91 @@
+ }
+ 
+ // adds or removes a game from a specific collection
++// cab: the same game sits in several categories. Marks every copy, and puts it in Favorites or takes it out right away
++static void cabFavorite(FileData* file, bool on)
++{
++	FileData* src = file->getSourceFileData();
++	SystemData* system = src->getSystem();
++	const std::string name = Utils::FileSystem::getFileName(src->getPath());
++	auto ends = [](const std::string& s, const std::string& e) { return s.size() >= e.size() && s.compare(s.size() - e.size(), e.size(), e) == 0; };
++	if (src->getPath().find("-other/") != std::string::npos)
++		return;
++
++	FileData* fav = nullptr;
++	FileData* copy = nullptr;
++	const std::vector<FileData*> folders = system->getRootFolder()->getChildren();
++	for (FileData* f : folders)
++	{
++		if (f->getType() != FOLDER || ends(f->getPath(), "-other"))
++			continue;
++		if (ends(f->getPath(), "-fav"))
++			fav = f;
++		for (FileData* g : f->getChildren())
++		{
++			if (Utils::FileSystem::getFileName(g->getPath()) != name)
++				continue;
++			if (g->metadata.get("favorite") != (on ? "true" : "false"))
++				g->metadata.set("favorite", on ? "true" : "false");
++			if (f == fav)
++				copy = g;
++			break;
++		}
++	}
++	if (!fav)
++		return;
++
++	if (on && !copy)
++	{
++		const std::string path = fav->getPath() + "/" + name;
++		char real[1024];
++		const ssize_t n = readlink(src->getPath().c_str(), real, sizeof(real) - 1);
++		if (n > 0)
++		{
++			real[n] = 0;
++			if (symlink(real, path.c_str()) != 0 && errno != EEXIST)
++				LOG(LogError) << "cab: no link for favorite " << path;
++		}
++		copy = new FileData(GAME, path, src->getSystemEnvData(), system);
++		copy->metadata = src->metadata;
++		copy->metadata.set("genre", fav->metadata.get("genre"));
++		copy->metadata.set("favorite", "true");
++		// most popular first, like everywhere else
++		size_t at = 0;
++		const float rank = (float)atof(copy->metadata.get("rating").c_str());
++		while (at < fav->getChildren().size() && atof(fav->getChildren().at(at)->metadata.get("rating").c_str()) >= rank)
++			at++;
++		fav->addChildAt(copy, at);
++		CabView::get().sortOne(fav);
++		system->getIndex()->addToIndex(copy);
++	}
++	else if (!on && copy)
++	{
++		char real[8];
++		const std::string path = copy->getPath();
++		if (file == copy) // looking at Favorites right now
++			ViewController::get()->getGameListView(system)->cabRemove(copy);
++		else
++			delete copy;
++		if (readlink(path.c_str(), real, sizeof(real)) > 0)
++			unlink(path.c_str());
++	}
++
++	// new picture and count for the Favorites category; a new file name each time, so the old picture isn't shown from memory
++	static int turn = 0;
++	const std::string old = fav->metadata.get("thumbnail");
++	const std::string dir = Utils::FileSystem::getParent(old);
++	const std::string pic = dir + "/fav-" + std::to_string(++turn) + ".png";
++	const char* kit = getenv("CAB_KIT");
++	std::string cmd = std::string("python3 ") + (kit ? kit : "/home/pi/cabkit") + "/panel.py '" + pic + "'";
++	for (FileData* g : fav->getChildren())
++		cmd += " '" + Utils::FileSystem::getStem(g->metadata.get("image")) + "'";
++	if (std::system(cmd.c_str()) == 0 && Utils::FileSystem::exists(pic))
++		fav->metadata.set("thumbnail", pic);
++	auto view = ViewController::get()->getGameListView(system);
++	if (view->getCursor() == fav) // took the last one out: this category is on screen now
++		view->onFileChanged(fav, FILE_METADATA_CHANGED);
++}
++
+ bool CollectionSystemManager::toggleGameInCollection(FileData* file)
+ {
+ 	if (file->getType() == GAME)
+@@ -570,20 +660,31 @@
+ 			}
+ 			file->getSourceFileData()->getSystem()->getIndex()->addToIndex(file);
+ 
+-			file->getSourceFileData()->getSystem()->onMetaDataSavePoint();
+-
+ 			refreshCollectionSystems(file->getSourceFileData());
+ 		}
+ 		if (adding)
+ 		{
+-			s = new GuiInfoPopup(mWindow, "Added '" + Utils::String::removeParenthesis(name) + "' to '" + Utils::String::toUpper(sysName) + "'", 4000);
++			s = new GuiInfoPopup(mWindow, "Added to\n" + sysName, 2000);
+ 		}
+ 		else
+ 		{
+-			s = new GuiInfoPopup(mWindow, "Removed '" + Utils::String::removeParenthesis(name) + "' from '" + Utils::String::toUpper(sysName) + "'", 4000);
++			s = new GuiInfoPopup(mWindow, "Removed from\n" + sysName, 2000);
++		}
++
++		if (file->getPath().find("-other/") != std::string::npos)
++		{
++			delete s;
++			s = new GuiInfoPopup(mWindow, adding ? "Moves to its category\nafter a restart" : "Stays in\nExperimental", 3000);
+ 		}
+ 
+ 		mWindow->setInfoPopup(s);
++		if (!mIsEditingCustom)
++		{
++			Sound::cab(adding ? "open" : "back");
++			SystemData* all = file->getSourceFileData()->getSystem();
++			cabFavorite(file, adding); // file may be gone after this
++			all->onMetaDataSavePoint();
++		}
+ 		return true;
+ 	}
+ 	return false;
+--- a/es-app/src/FileData.cpp
++++ b/es-app/src/FileData.cpp
+@@ -1,4 +1,5 @@
+ #include "FileData.h"
++#include "CabView.h"
+ 
+ #include "utils/FileSystemUtil.h"
+ #include "utils/StringUtil.h"
+@@ -95,6 +96,15 @@
+ 
+ const std::vector<FileData*>& FileData::getChildrenListToDisplay() {
+ 
++	if (!mParent && CabView::get().ready()) // cab: the top level shows one grouping at a time
++	{
++		mFilteredChildren.clear();
++		for (FileData* f : mChildren)
++			if (CabView::get().visible(f))
++				mFilteredChildren.push_back(f);
++		return mFilteredChildren;
++	}
++
+ 	FileFilterIndex* idx = CollectionSystemManager::get()->getSystemToView(mSystem)->getIndex();
+ 	if (idx->isFiltered()) {
+ 		mFilteredChildren.clear();
+@@ -228,6 +238,16 @@
+ 	}
+ }
+ 
++void FileData::addChildAt(FileData* file, size_t at)
++{
++	addChild(file);
++	if(file->getParent() == this && at < mChildren.size() - 1)
++	{
++		mChildren.pop_back();
++		mChildren.insert(mChildren.begin() + at, file);
++	}
++}
++
+ void FileData::removeChild(FileData* file)
+ {
+ 	assert(mType == FOLDER);
+@@ -273,6 +293,8 @@
+ void FileData::sort(const SortType& type)
+ {
+ 	sort(*type.comparisonFunction, type.ascending);
++	if (!mParent && mSystem && !mSystem->isCollection())
++		CabView::get().apply(this);
+ 	mSortDesc = type.description;
+ }
+ 
+--- a/es-app/src/FileData.h
++++ b/es-app/src/FileData.h
+@@ -4,6 +4,7 @@
+ 
+ #include "utils/FileSystemUtil.h"
+ #include "MetaData.h"
++#include <algorithm>
+ #include <unordered_map>
+ 
+ class SystemData;
+@@ -54,6 +55,8 @@
+ 	std::vector<FileData*> getFilesRecursive(unsigned int typeMask, bool displayedOnly = false) const;
+ 
+ 	void addChild(FileData* file); // Error if mType != FOLDER
++	void addChildAt(FileData* file, size_t at); // cab: at a place in the list
++	template<class F> void cabSort(F less) { std::stable_sort(mChildren.begin(), mChildren.end(), less); } // cab: see CabView.h
+ 	void removeChild(FileData* file); //Error if mType != FOLDER
+ 
+ 	inline bool isPlaceHolder() { return mType == PLACEHOLDER; };
+--- a/es-app/src/SystemData.cpp
++++ b/es-app/src/SystemData.cpp
+@@ -130,7 +130,8 @@
+ 			populateFolder(newFolder);
+ 
+ 			//ignore folders that do not contain games
+-			if(newFolder->getChildrenByFilename().size() == 0)
++			// (categories stay in the menu even when empty, so nothing moves around)
++			if(newFolder->getChildrenByFilename().size() == 0 && mName != "arcade")
+ 				delete newFolder;
+ 			else
+ 				folder->addChild(newFolder);
+--- a/es-app/src/SystemScreenSaver.cpp
++++ b/es-app/src/SystemScreenSaver.cpp
+@@ -5,6 +5,7 @@
+ #include "components/VideoPlayerComponent.h"
+ #endif
+ #include "components/VideoVlcComponent.h"
++#include "CabLook.h"
+ #include "CollectionSystemManager.h"
+ #include "utils/FileSystemUtil.h"
+ #include "views/gamelist/IGameListView.h"
+@@ -80,7 +81,7 @@
+ 
+ 		bool is_next_input = config->isMappedLike("right", input) || config->isMappedTo("select", input);
+ 		bool is_previous_input = config->isMappedLike("left", input);
+-		bool is_favorite_input = config->isMappedLike("y", input);
++		bool is_favorite_input = config->isMappedLike("y", input) && CabLook::get().fav == 0;
+ 		bool is_start_input = config->isMappedTo("start", input);
+ 		bool is_select_game_input =  config->isMappedTo("a", input);
+ 		bool use_gamelistmedia = screensaver_type == "random video" || !Settings::getInstance()->getBool("SlideshowScreenSaverCustomMediaSource");
+--- a/es-app/src/guis/GuiInfoPopup.cpp
++++ b/es-app/src/guis/GuiInfoPopup.cpp
+@@ -3,57 +3,35 @@
+ #include "components/ComponentGrid.h"
+ #include "components/NinePatchComponent.h"
+ #include "components/TextComponent.h"
++#include "utils/StringUtil.h"
++#include "CabLook.h"
+ #include <SDL_timer.h>
++#include <algorithm>
++#include <cstdlib>
+ 
+ GuiInfoPopup::GuiInfoPopup(Window* window, std::string message, int duration, int fadein, int fadeout) :
+ 	GuiComponent(window), mMessage(message), mDuration(duration), mFadein(fadein), mFadeout(fadeout), running(true)
+ {
+-	mFrame = new NinePatchComponent(window);
+-	float maxWidth = Renderer::getScreenWidth() * 0.9f;
+-	float maxHeight = Renderer::getScreenHeight() * 0.2f;
+-
+-	std::shared_ptr<TextComponent> s = std::make_shared<TextComponent>(mWindow,
+-		"",
+-		Font::get(FONT_SIZE_MINI),
+-		0x444444FF,
+-		ALIGN_CENTER);
+-
+-	// we do this to force the text container to resize and return an actual expected popup size
+-	s->setSize(0,0);
+-	s->setText(message);
+-	mSize = s->getSize();
+-
+-	// confirm the size isn't larger than the screen width, otherwise cap it
+-	if (mSize.x() > maxWidth) {
+-		s->setSize(maxWidth, mSize[1]);
+-		mSize[0] = maxWidth;
+-	}
+-	if (mSize.y() > maxHeight) {
+-		s->setSize(mSize[0], maxHeight);
+-		mSize[1] = maxHeight;
+-	}
+-
+-	// add a padding to the box
+-	int paddingX = (int) (Renderer::getScreenWidth() * 0.03f);
+-	int paddingY = (int) (Renderer::getScreenHeight() * 0.02f);
+-	mSize[0] = mSize.x() + paddingX;
+-	mSize[1] = mSize.y() + paddingY;
+-
+-	float posX = Renderer::getScreenWidth()*0.5f - mSize.x()*0.5f;
+-	float posY = Renderer::getScreenHeight() * 0.02f;
+-
+-	setPosition(posX, posY, 0);
+-
+-	mFrame->setImagePath(":/frame.png");
+-	mFrame->fitTo(mSize, Vector3f::Zero(), Vector2f(-32, -32));
+-	addChild(mFrame);
+-
+-	// we only init the actual time when we first start to render
++	// cab: a small black box with a thin edge: two short rows
++	mFrame = nullptr;
+ 	mStartTime = 0;
+-
+-	mGrid = new ComponentGrid(window, Vector2i(1, 3));
+-	mGrid->setSize(mSize);
+-	mGrid->setEntry(s, Vector2i(0, 1), false, true);
++	const std::string text = Utils::String::toUpper(message);
++	const size_t cut = text.find('\n');
++	mGrid = new ComponentGrid(window, Vector2i(1, 2));
++	float w = 0;
++	for (int i = 0; i < 2; i++)
++	{
++		std::string t = i == 0 ? text.substr(0, cut) : cut == std::string::npos ? "" : text.substr(cut + 1);
++		std::shared_ptr<TextComponent> s = std::make_shared<TextComponent>(mWindow, "", Font::get(8, cabSmallFont()), 0xFFFFFFFF, ALIGN_CENTER);
++		s->setText(t);
++		w = std::max(w, s->getSize().x());
++		mGrid->setEntry(s, Vector2i(0, i), false, true);
++	}
++	mSize[0] = std::min(228.0f, (float) ((int) (w + 21) / 2 * 2));
++	mSize[1] = 22;
++	setPosition((float) (int) (Renderer::getScreenWidth() * 0.5f - mSize.x() * 0.5f), CabLook::get().popup, 0);
++	mGrid->setPosition(0, 1);
++	mGrid->setSize(mSize.x(), 20);
+ 	addChild(mGrid);
+ }
+ 
+@@ -70,6 +48,12 @@
+ 	{
+ 		// if we're still supposed to be rendering it
+ 		Renderer::setMatrix(trans);
++		if (CabLook::get().clear) // the category name or the button hints make room for it
++			Renderer::drawRect(-getPosition().x(), 0, (float) Renderer::getScreenWidth(), mSize.y(), 0x1B0F1EFF, 0x1B0F1EFF);
++		else // over the logos: a little air around it
++			Renderer::drawRect(-4, -2, mSize.x() + 8, mSize.y() + 5, 0x1B0F1EFF, 0x1B0F1EFF);
++		Renderer::drawRect(0, 0, mSize.x(), mSize.y(), 0xFF5AAAFF, 0xFF5AAAFF);
++		Renderer::drawRect(1, 1, mSize.x() - 2, mSize.y() - 2, 0x000000FF, 0x000000FF);
+ 		renderChildren(trans);
+ 	}
+ }
+@@ -84,33 +68,10 @@
+ 		mStartTime = curTime;
+ 	}
+ 
+-	// compute fade in effect
+-	if (curTime - mStartTime > mDuration)
++	if (curTime < mStartTime || curTime - mStartTime > mDuration)
+ 	{
+-		// we're past the popup duration, no need to render
+-		running = false;
+-		return false;
+-	}
+-	else if (curTime < mStartTime) {
+-		// if SDL reset
+ 		running = false;
+ 		return false;
+ 	}
+-	else if (curTime - mStartTime <= mFadein) {
+-		alpha = (curTime - mStartTime) * 255 / mFadein;
+-	}
+-	else if (curTime - mStartTime < mDuration - mFadeout)
+-	{
+-		alpha = 255;
+-	}
+-	else
+-	{
+-		alpha = -(curTime - mStartTime - mDuration) * 255 / mFadeout;
+-	}
+-	mGrid->setOpacity((unsigned char)alpha);
+-
+-	// apply fade in effect to popup frame
+-	mFrame->setEdgeColor(0xFFFFFF00 | (unsigned char)(alpha));
+-	mFrame->setCenterColor(0xFFFFFF00 | (unsigned char)(alpha));
+ 	return true;
+ }
+--- a/es-app/src/views/gamelist/GridGameListView.cpp
++++ b/es-app/src/views/gamelist/GridGameListView.cpp
+@@ -1,3 +1,9 @@
++#include "CabKeys.h"
++#include "CabLook.h"
++#include "CabMusic.h"
++#include "CabView.h"
++#include "Sound.h"
++#include "guis/GuiInfoPopup.h"
+ #include "views/gamelist/GridGameListView.h"
+ 
+ #include "animations/LambdaAnimation.h"
+@@ -5,6 +11,8 @@
+ #include "views/ViewController.h"
+ #include "CollectionSystemManager.h"
+ #include "Settings.h"
++#include <cstdio>
++#include <fstream>
+ #include "SystemData.h"
+ #ifdef _OMX_
+ #include "components/VideoPlayerComponent.h"
+@@ -15,6 +23,10 @@
+ 	ISimpleGameListView(window, root),
+ 	mGrid(window), mMarquee(window),
+ 	mImage(window),
++	mStrip(window),
++	mHeaderBand(window),
++	mStripTime(0),
++	mHint(window),
+ 	mVideo(nullptr),
+ 	mVideoPlaying(false),
+ 	mDescContainer(window, DESCRIPTION_SCROLL_DELAY), mDescription(window),
+@@ -89,6 +101,18 @@
+ 	mDescription.setSize(mDescContainer.getSize().x(), 0);
+ 	mDescContainer.addChild(&mDescription);
+ 
++	mHeaderBand.setDefaultZIndex(5);
++	mHeaderBand.setVisible(false);
++	addChild(&mHeaderBand);
++	mStrip.setDefaultZIndex(31);
++	mStrip.setZIndex(31);
++	mStrip.setOrigin(0.0f, 0.0f);
++	addChild(&mStrip);
++	mHint.setDefaultZIndex(41);
++	mHint.setZIndex(41);
++	mHint.setOrigin(0.0f, 0.0f);
++	addChild(&mHint);
++
+ 	// Image
+ 	// Default to off the screen
+ 	mImage.setOrigin(0.5f, 0.5f);
+@@ -185,6 +209,40 @@
+ 	{
+ 		addPlaceholder();
+ 	}
++	updateHeaderRow();
++}
++
++// The top level shows its first row on a band of its own, with a gap below it. It stays there, only the categories under it scroll
++void GridGameListView::updateHeaderRow()
++{
++	FileData* first = mGrid.size() ? mGrid.getSelected() : NULL;
++	const bool root = first && first->getType() == FOLDER && first->getParent() == mRoot;
++	const bool top = root;
++	mGrid.setHoldFirstPage(root);
++	mGrid.setPages(CabLook::get().pages);
++	mGrid.setPinFirstRow(root);
++	mGrid.setFirstRowGap(top ? mSize.y() * CabLook::get().up / 320.0f : 0.0f, top ? mSize.y() * 3.0f / 320.0f : 0.0f);
++	mHeaderBand.setVisible(top);
++	const float left = mGridLeft - (mGrid.size() && mGrid.cabMore() ? 5.0f * mSize.x() / 240.0f : 0.0f); // room for the bar. The tiles keep their size: the logos are made for it, dot by dot
++	if(mGridLeft > 0.0f && std::abs(mGrid.getPosition().x() - left) > 0.1f)
++		mGrid.setPosition(left, mGrid.getPosition().y());
++}
++
++// Slides the strip right to left at a steady 33 lines a second, starting right away
++void GridGameListView::updateStrip(int deltaTime)
++{
++	if(!mStrip.hasImage())
++		return;
++	const float unit = mSize.x() / 240.0f;
++	const int loop = (int)mStrip.getTextureSize().x() - 240; // the last 240 pixels repeat the start
++	mStripTime += deltaTime;
++	float offset = 0.0f;
++	if(loop > 0)
++	{
++		mStripTime %= loop * 1000 / 33;
++		offset = mStripTime * 0.033f;
++	}
++	mStrip.setPosition(-offset * unit, mSize.y() * CabLook::get().strip / 320.0f);
+ }
+ 
+ void GridGameListView::onThemeChanged(const std::shared_ptr<ThemeData>& theme)
+@@ -194,7 +252,10 @@
+ 	using namespace ThemeFlags;
+ 
+ 	mGrid.applyTheme(theme, getName(), "gamegrid", ALL);
++	mGridLeft = mGrid.getPosition().x();
+ 	mName.applyTheme(theme, getName(), "md_name", ALL);
++	mName.setVerticalAlignment(ALIGN_TOP);
++	mHeaderBand.applyTheme(theme, getName(), "header_band", ALL ^ VISIBLE);
+ 	mMarquee.applyTheme(theme, getName(), "md_marquee", POSITION | ThemeFlags::SIZE | Z_INDEX | ROTATION | VISIBLE);
+ 	mImage.applyTheme(theme, getName(), "md_image", POSITION | ThemeFlags::SIZE | Z_INDEX | ROTATION | VISIBLE);
+ 	mVideo->applyTheme(theme, getName(), "md_video", POSITION | ThemeFlags::SIZE | ThemeFlags::DELAY | Z_INDEX | ROTATION | VISIBLE);
+@@ -225,6 +286,7 @@
+ 	{
+ 		values[i]->applyTheme(theme, getName(), valElements[i], ALL ^ ThemeFlags::TEXT);
+ 	}
++	mDateY = mReleaseDate.getPosition().y();
+ 
+ 	mDescContainer.applyTheme(theme, getName(), "md_description", POSITION | ThemeFlags::SIZE | Z_INDEX | VISIBLE);
+ 	mDescription.setSize(mDescContainer.getSize().x(), 0);
+@@ -306,12 +368,17 @@
+ void GridGameListView::updateInfoPanel()
+ {
+ 	FileData* file = (mGrid.size() == 0 || mGrid.isScrolling()) ? NULL : mGrid.getSelected();
++	CabKeys::get().setGame(file && file->getType() == GAME ? file->getPath() : "");
++	if (mCabShown)
++		CabMusic::rest(file != NULL && file->getType() == GAME ? Utils::FileSystem::getStem(file->getPath()) : ""); // cab: its sound, after a moment
+ 
+ 	bool fadingOut;
+ 	if(file == NULL)
+ 	{
+ 		mVideo->setVideo("");
+ 		mVideo->setImage("");
++		mStrip.setImage("");
++		mStripPath = "";
+ 		mVideoPlaying = false;
+ 
+ 		//mDescription.setText("");
+@@ -327,16 +394,48 @@
+ 		mMarquee.setImageAsync(file->getMarqueePath());
+ 		mImage.setImageAsync(file->getImagePath());
+ 
++		std::string strip;
++		if(file->getType() == FOLDER)
++		{
++			strip = file->metadata.get("thumbnail");
++			strip = strip.size() > 4 ? strip.substr(0, strip.size() - 4) + "-strip.png" : "";
++			if(!Utils::FileSystem::exists(strip))
++				strip = "";
++		}
++		updateHeaderRow();
++		// this runs again when the stick is let go: only a different category starts its strip over
++		if(strip != mStripPath)
++		{
++			mStripPath = strip;
++			mStrip.setImage(strip);
++			mStripTime = 0;
++			if(!strip.empty())
++				mStrip.setResize(mStrip.getTextureSize().x() * mSize.x() / 240.0f, mSize.y() * mStrip.getTextureSize().y() * 0.5f / 320.0f);
++			updateStrip(0);
++		}
++
+ 		mDescription.setText(file->metadata.get("desc"));
+ 		mDescContainer.reset();
+ 
+ 		mRating.setValue(file->metadata.get("rating"));
+ 		mReleaseDate.setValue(file->metadata.get("releasedate"));
+ 		mDeveloper.setValue(file->metadata.get("developer"));
+-		mPublisher.setValue(file->metadata.get("publisher"));
++		std::string hint = file->metadata.get("publisher");
++		if(hint.size() > 4 && hint.substr(hint.size() - 4) == ".png")
++		{
++			mHint.setImage(hint);
++			mHint.setResize(mSize.x(), mSize.y() * 16.0f / 320.0f);
++			mHint.setPosition(0.0f, mSize.y() * CabLook::get().hint / 320.0f);
++			hint = "";
++		}
++		else
++			mHint.setImage("");
++		mPublisher.setValue(hint);
+ 		mGenre.setValue(file->metadata.get("genre"));
+ 		mPlayers.setValue(file->metadata.get("players"));
+ 		mName.setValue(file->metadata.get("name"));
++		// under a one-line name the year moves up, so the block keeps its height
++		mReleaseDate.setPosition(mReleaseDate.getPosition().x(), mDateY - (mName.lineCount() < 2 ? mSize.y() * 6.0f / 320.0f : 0.0f));
+ 
+ 		if(file->getType() == GAME)
+ 		{
+@@ -491,18 +590,108 @@
+ 	return prompts;
+ }
+ 
++// cab: back from the features of a game: the menu opens on that game again
++void GridGameListView::openLast()
++{
++	const std::string note = CabKeys::dir() + "/cab-at";
++	std::string path;
++	if(!std::getline(std::ifstream(note) >> std::ws, path) || path.empty())
++		return;
++	std::remove(note.c_str());
++	for(FileData* folder : mRoot->getChildrenListToDisplay())
++		if(folder->getType() == FOLDER)
++			for(FileData* game : folder->getChildrenListToDisplay())
++				if(game->getPath() == path && mCursorStack.empty())
++				{
++					mCursorStack.push(folder);
++					populateList(folder->getChildrenListToDisplay());
++					setCursor(game);
++					updateHeaderRow();
++					updateInfoPanel();
++					return;
++				}
++}
++
++// cab: 1P Start + button: the next order, or the next grouping. Stays on the same game if it can
++void GridGameListView::cabView(int what)
++{
++	CabView& v = CabView::get();
++	if(!what || !v.ready() || !mGrid.size() || (what == 2 && !v.several()))
++		return;
++	FileData* at = getCursor();
++	std::string text;
++	if(what == 1)
++	{
++		text = "Sorted by\n" + v.nextSort();
++		v.apply(mRoot);
++		if(at->getType() == GAME && !mCursorStack.empty())
++		{
++			populateList(at->getParent()->getChildrenListToDisplay());
++			mGrid.setCursor(at);
++		}
++	}
++	else
++	{
++		text = "Grouped by\n" + v.nextShow();
++		while(!mCursorStack.empty())
++			mCursorStack.pop();
++		const std::vector<FileData*> l = mRoot->getChildrenListToDisplay();
++		populateList(l);
++		for(FileData* f : l)
++			if(v.grouped(f)) // its first category, so that the change is on screen
++			{
++				mGrid.setCursor(f);
++				break;
++			}
++	}
++	Sound::cab("move");
++	updateHeaderRow();
++	updateInfoPanel();
++	mWindow->setInfoPopup(new GuiInfoPopup(mWindow, text, 1500));
++}
++
+ void GridGameListView::update(int deltaTime)
+ {
++	static bool started = false;
++	if(!started && mGrid.size())
++	{
++		started = true;
++		openLast();
++	}
++	cabView(CabKeys::get().asked());
++	updateStrip(deltaTime);
+ 	ISimpleGameListView::update(deltaTime);
+ 	mVideo->update(deltaTime);
+ }
+ 
++// cab: a list longer than the screen gets a quiet bar on its right side: how much of it is here, and where that is
++void GridGameListView::render(const Transform4x4f& parentTrans)
++{
++	ISimpleGameListView::render(parentTrans);
++	if(!mGrid.size() || !mGrid.cabMore())
++		return;
++	const float x = mSize.x() / 240.0f, y = mSize.y() / 320.0f, all = (float)mGrid.cabTotal();
++	const float top = mGrid.getPosition().y() + (mGrid.cabLead() ? mGrid.getSize().y() / (mGrid.cabRows() + 1) + 2.0f * y : 2.0f * y);
++	const float high = mGrid.getPosition().y() + mGrid.getSize().y() - 2.0f * y - top, size = std::max(10.0f * y, high * mGrid.cabSeen() / all);
++	Renderer::setMatrix(parentTrans * getTransform());
++	Renderer::drawRect(226.0f * x, top, 5.0f * x, high, 0x2A252DFF, 0x2A252DFF);
++	Renderer::drawRect(226.0f * x, std::min(top + high * mGrid.cabFirst() / all, top + high - size), 5.0f * x, size, 0x544D58FF, 0x544D58FF);
++}
++
+ void GridGameListView::onShow()
+ {
+ 	GuiComponent::onShow();
++	mCabShown = true;
+ 	updateInfoPanel();
+ }
+ 
++void GridGameListView::onHide()
++{
++	mCabShown = false;
++	CabMusic::quiet();
++	GuiComponent::onHide();
++}
++
+ void GridGameListView::onFocusLost() {
+ 	mDescContainer.reset();
+ }
+--- a/es-app/src/views/gamelist/GridGameListView.h
++++ b/es-app/src/views/gamelist/GridGameListView.h
+@@ -16,6 +16,7 @@
+ 	virtual ~GridGameListView();
+ 
+ 	virtual void onShow() override;
++	virtual void onHide() override;
+ 
+ 	virtual void onThemeChanged(const std::shared_ptr<ThemeData>& theme) override;
+ 
+@@ -33,6 +34,8 @@
+ 
+ 	void onFocusLost(void) override;
+ 
++	void render(const Transform4x4f& parentTrans) override;
++
+ protected:
+ 	virtual void update(int deltaTime) override;
+ 	virtual std::string getQuickSystemSelectRightButton() override;
+@@ -44,7 +47,13 @@
+ 	ImageGridComponent<FileData*> mGrid;
+ 
+ private:
++	bool mCabShown = false;
+ 	void updateInfoPanel();
++	void updateStrip(int deltaTime);
++	void updateHeaderRow();
++	void openLast();
++	void cabView(int what);
++	float mGridLeft = 0.0f; // from the theme
+ 	const std::string getImagePath(FileData* file);
+ 
+ 	void initMDLabels();
+@@ -52,6 +61,12 @@
+ 
+ 	TextComponent mLblRating, mLblReleaseDate, mLblDeveloper, mLblPublisher, mLblGenre, mLblPlayers, mLblLastPlayed, mLblPlayCount;
+ 
++	ImageComponent mStrip;      // row of game pictures that slides by for the selected category
++	ImageComponent mHeaderBand; // backdrop that sets the first row of categories apart
++	int mStripTime;
++	std::string mStripPath;
++	ImageComponent mHint;       // picture line at the bottom: which button does what
++	float mDateY = 0.0f; // the year's place under a two-line name
+ 	ImageComponent mMarquee;
+ 	VideoComponent* mVideo;
+ 	bool mVideoPlaying;
+--- a/es-app/src/views/gamelist/IGameListView.h
++++ b/es-app/src/views/gamelist/IGameListView.h
+@@ -39,6 +39,7 @@
+ 
+ 	virtual bool input(InputConfig* config, Input input) override;
+ 	virtual void remove(FileData* game, bool deleteFile, bool refreshView=true) = 0;
++	virtual void cabRemove(FileData* game) { remove(game, false, true); } // cab: a favorite switched off while looking at Favorites
+ 
+ 	virtual const char* getName() const = 0;
+ 	virtual void launch(FileData* game) = 0;
+--- a/es-app/src/views/gamelist/ISimpleGameListView.cpp
++++ b/es-app/src/views/gamelist/ISimpleGameListView.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include "views/gamelist/ISimpleGameListView.h"
+ 
+ #include "views/UIModeController.h"
+@@ -5,6 +6,8 @@
+ #include "CollectionSystemManager.h"
+ #include "Scripting.h"
+ #include "Settings.h"
++#include "CabLook.h"
++#include "guis/GuiCabPin.h"
+ #include "Sound.h"
+ #include "SystemData.h"
+ 
+@@ -77,6 +80,27 @@
+ 	}
+ }
+ 
++void ISimpleGameListView::cabRemove(FileData* game)
++{
++	FileData* parent = game->getParent();
++	const std::vector<FileData*> l = parent->getChildrenListToDisplay();
++	const size_t at = std::find(l.cbegin(), l.cend(), game) - l.cbegin();
++	if(l.size() > 1)
++	{
++		FileData* next = at + 1 < l.size() ? l.at(at + 1) : l.at(l.size() - 2);
++		delete game; // also leaves the category
++		populateList(parent->getChildrenListToDisplay());
++		setCursor(next);
++	}
++	else if(mCursorStack.size()) // the last one: back to the categories
++	{
++		populateList(parent->getParent()->getChildrenListToDisplay());
++		setCursor(parent);
++		mCursorStack.pop();
++		delete game;
++	}
++}
++
+ bool ISimpleGameListView::input(InputConfig* config, Input input)
+ {
+ 	if(input.value != 0)
+@@ -86,12 +110,13 @@
+ 			FileData* cursor = getCursor();
+ 			if(cursor->getType() == GAME)
+ 			{
+-				Sound::getFromTheme(getTheme(), getName(), "launch")->play();
++				if(system("d=${CAB_SND:-/dev/shm/cab-snd}; [ -s $d/start.wav ] && (aplay -q $d/start.wav >/dev/null 2>&1 &)")) {} // cab: goes on while the menu closes and the game loads
+ 				launch(cursor);
+ 			}else{
+ 				// it's a folder
+ 				if(cursor->getChildren().size() > 0)
+ 				{
++					Sound::cab("open");
+ 					mCursorStack.push(cursor);
+ 					populateList(cursor->getChildrenListToDisplay());
+ 					FileData* cursor = getCursor();
+@@ -107,16 +132,8 @@
+ 				populateList(mCursorStack.top()->getParent()->getChildrenListToDisplay());
+ 				setCursor(mCursorStack.top());
+ 				mCursorStack.pop();
+-				Sound::getFromTheme(getTheme(), getName(), "back")->play();
+-			}else{
+-				onFocusLost();
+-				SystemData* systemToView = getCursor()->getSystem();
+-				if (systemToView->isCollection())
+-				{
+-					systemToView = CollectionSystemManager::get()->getSystemToView(systemToView);
+-				}
+-				ViewController::get()->goToSystemView(systemToView);
+-			}
++				Sound::cab("back");
++			} // cab: nothing above this screen
+ 
+ 			return true;
+ 		}else if(config->isMappedLike(getQuickSystemSelectRightButton(), input))
+@@ -149,6 +166,13 @@
+ 			}
+ 		}else if (config->isMappedTo("y", input) && !UIModeController::getInstance()->isUIModeKid())
+ 		{
++			if (CabLook::get().fav == 2) // cab: favorites are locked, the button does nothing
++				return true;
++			if (CabLook::get().fav == 1 && getCursor()->getType() == GAME && !GuiCabPin::open())
++			{
++				mWindow->pushGui(new GuiCabPin(mWindow, [this] { CollectionSystemManager::get()->toggleGameInCollection(getCursor()); }));
++				return true;
++			}
+ 			if(mRoot->getSystem()->isGameSystem())
+ 			{
+ 				if (CollectionSystemManager::get()->toggleGameInCollection(getCursor()))
+--- a/es-app/src/views/gamelist/ISimpleGameListView.h
++++ b/es-app/src/views/gamelist/ISimpleGameListView.h
+@@ -24,6 +24,7 @@
+ 
+ 	virtual FileData* getCursor() override = 0;
+ 	virtual void setCursor(FileData*, bool refreshListCursorPos = false) override = 0;
++	virtual void cabRemove(FileData* game) override;
+ 	virtual int getViewportTop() override = 0;
+ 	virtual void setViewportTop(int index) override = 0;
+ 
+--- a/es-core/src/AudioManager.cpp
++++ b/es-core/src/AudioManager.cpp
+@@ -91,7 +91,7 @@
+ 	sAudioFormat.freq = 44100;
+ 	sAudioFormat.format = AUDIO_S16;
+ 	sAudioFormat.channels = 2;
+-	sAudioFormat.samples = 4096;
++	sAudioFormat.samples = 1024; // cab: a sound starts within 1/40 second
+ 	sAudioFormat.callback = mixAudio;
+ 	sAudioFormat.userdata = NULL;
+ 
+--- a/es-core/src/InputManager.cpp
++++ b/es-core/src/InputManager.cpp
+@@ -1,4 +1,5 @@
+ #include "InputManager.h"
++#include "CabKeys.h"
+ 
+ #include "utils/FileSystemUtil.h"
+ #include "CECInput.h"
+@@ -251,7 +252,7 @@
+ 			window->textInput("\b");
+ 		}
+ 
+-		if(ev.key.repeat)
++		if(CabKeys::get().key(ev.key.keysym.sym, true) || ev.key.repeat)
+ 			return false;
+ 
+ 		if(ev.key.keysym.sym == SDLK_F4)
+@@ -266,6 +267,7 @@
+ 		return true;
+ 
+ 	case SDL_KEYUP:
++		CabKeys::get().key(ev.key.keysym.sym, false);
+ 		window->input(getInputConfigByDevice(DEVICE_KEYBOARD), Input(DEVICE_KEYBOARD, TYPE_KEY, ev.key.keysym.sym, 0, false));
+ 		return true;
+ 
+--- a/es-core/src/Sound.cpp
++++ b/es-core/src/Sound.cpp
+@@ -4,6 +4,8 @@
+ #include "Log.h"
+ #include "Settings.h"
+ #include "ThemeData.h"
++#include <cstdlib>
++#include <unistd.h>
+ 
+ std::map< std::string, std::shared_ptr<Sound> > Sound::sMap;
+ 
+@@ -19,6 +21,21 @@
+ 	return sound;
+ }
+ 
++void Sound::cab(const char* name)
++{
++	const char* dir = getenv("CAB_SND");
++	const std::string path = std::string(dir ? dir : "/dev/shm/cab-snd") + "/" + name + ".wav";
++	if(access(path.c_str(), R_OK) == 0 && Settings::getInstance()->getBool("EnableSounds"))
++		get(path)->play();
++}
++
++bool Sound::cabEvery()
++{
++	const char* dir = getenv("CAB_SND");
++	static const bool every = access((std::string(dir ? dir : "/dev/shm/cab-snd") + "/every").c_str(), R_OK) == 0;
++	return every;
++}
++
+ std::shared_ptr<Sound> Sound::getFromTheme(const std::shared_ptr<ThemeData>& theme, const std::string& view, const std::string& element)
+ {
+ 	LOG(LogInfo) << " req sound [" << view << "." << element << "]";
+--- a/es-core/src/Sound.h
++++ b/es-core/src/Sound.h
+@@ -20,6 +20,8 @@
+ 
+ public:
+ 	static std::shared_ptr<Sound> get(const std::string& path);
++	static void cab(const char* name); // the cab's own sounds; a sound that is turned off has no file
++	static bool cabEvery();            // holding the stick: a sound on every game instead of one at each end
+ 	static std::shared_ptr<Sound> getFromTheme(const std::shared_ptr<ThemeData>& theme, const std::string& view, const std::string& elem);
+ 
+ 	~Sound();
+--- a/es-core/src/Window.cpp
++++ b/es-core/src/Window.cpp
+@@ -1,4 +1,7 @@
+ #include "Window.h"
++#include "CabKeys.h"
++#include "CabMusic.h"
++#include "CabLook.h"
+ 
+ #include "components/HelpComponent.h"
+ #include "components/ImageComponent.h"
+@@ -99,6 +102,7 @@
+ 
+ void Window::deinit()
+ {
++	CabMusic::quiet(); // a game starts, or the menu closes
+ 	endLoadingScreen();
+ 
+ 	// Hide all GUI elements on uninitialisation - this disable
+@@ -210,6 +214,7 @@
+ 	}
+ 
+ 	mTimeSinceLastInput += deltaTime;
++	CabKeys::get().tick();
+ 
+ 	if(peekGui())
+ 		peekGui()->update(deltaTime);
+@@ -261,6 +266,13 @@
+ 		mInfoPopup->render(transform);
+ 	}
+ 
++	if(CabLook::get().bright < 100) // cab: bright signals smear on the tube
++	{
++		Renderer::setMatrix(Transform4x4f::Identity());
++		const unsigned int shade = (unsigned int)((100 - CabLook::get().bright) * 2.55f + 0.5f);
++		Renderer::drawRect(0.0f, 0.0f, (float)Renderer::getScreenWidth(), (float)Renderer::getScreenHeight(), shade, shade);
++	}
++
+ 	if(mTimeSinceLastInput >= screensaverTime && screensaverTime != 0)
+ 	{
+ 		unsigned int systemSleepTime = (unsigned int)Settings::getInstance()->getInt("SystemSleepTime");
+@@ -450,6 +462,7 @@
+ {
+ 	if (mScreenSaver && !mRenderScreenSaver)
+ 	{
++		CabMusic::quiet();
+ 		Scripting::fireEvent("screensaver-start");
+ 		// Tell the GUI components the screensaver is starting
+ 		for(auto i = mGuiStack.cbegin(); i != mGuiStack.cend(); i++)
+--- a/es-core/src/components/GridTileComponent.cpp
++++ b/es-core/src/components/GridTileComponent.cpp
+@@ -3,6 +3,8 @@
+ #include "animations/LambdaAnimation.h"
+ #include "resources/TextureResource.h"
+ #include "ThemeData.h"
++#include <cmath>
++#include <cstdlib>
+ 
+ GridTileComponent::GridTileComponent(Window* window) : GuiComponent(window), mBackground(window, ":/frame.png")
+ {
+@@ -41,7 +43,22 @@
+ 	Transform4x4f trans = getTransform() * parentTrans;
+ 
+ 	if (mVisible)
++	{
+ 		renderChildren(trans);
++		if (mHeartOn) // cab: a small heart on the corner of the tile, half in the gap, so it hides next to nothing of the logo
++		{
++			if (!mHeart)
++			{
++				const char* kit = getenv("CAB_KIT");
++				mHeart = std::make_shared<ImageComponent>(mWindow);
++				mHeart->setImage(std::string(kit ? kit : "/home/pi/cabkit") + "/theme/art/heart.png");
++				mHeart->setResize(9, 8);
++			}
++			Transform4x4f at = Transform4x4f::Identity(); // whole dots, or it looks different on every tile
++			at.translate(Vector3f(std::round(trans.translation().x() + mDefaultProperties.mSize.x() / 2 + mSize.x() / 2) - 5, std::round(trans.translation().y() + mSize.y() / 2 - mDefaultProperties.mSize.y() / 2) - 2, 0));
++			mHeart->render(at);
++		}
++	}
+ }
+ 
+ // Update all the tile properties to the new status (selected or default)
+--- a/es-core/src/components/GridTileComponent.h
++++ b/es-core/src/components/GridTileComponent.h
+@@ -36,6 +36,7 @@
+ 	void setImage(const std::shared_ptr<TextureResource>& texture);
+ 	void setSelected(bool selected, bool allowAnimation = true, Vector3f* pPosition = NULL, bool force=false);
+ 	void setVisible(bool visible);
++	void setHeart(bool on) { mHeartOn = on; } // cab: a favorite
+ 
+ 	void forceSize(Vector2f size, float selectedZoom);
+ 
+@@ -52,6 +53,8 @@
+ 
+ 	std::shared_ptr<ImageComponent> mImage;
+ 	NinePatchComponent mBackground;
++	std::shared_ptr<ImageComponent> mHeart;
++	bool mHeartOn = false;
+ 
+ 	GridTileProperties mDefaultProperties;
+ 	GridTileProperties mSelectedProperties;
+--- a/es-core/src/components/IList.h
++++ b/es-core/src/components/IList.h
+@@ -5,6 +5,7 @@
+ #include "components/ImageComponent.h"
+ #include "resources/Font.h"
+ #include "PowerSaver.h"
++#include "Sound.h"
+ 
+ enum CursorState
+ {
+@@ -64,6 +65,8 @@
+ 	int mViewportTop;
+ 
+ 	int mScrollTier;
++	bool mHeld = false;
++	int mHeldMoves = 0;
+ 	int mScrollVelocity;
+ 
+ 	int mScrollTierAccumulator;
+@@ -214,6 +217,9 @@
+ 		// generate an onCursorChanged event in the stopped state when the user lets go of the key
+ 		if(velocity == 0 && mScrollVelocity != 0)
+ 			onCursorChanged(CURSOR_STOPPED);
++		if(velocity == 0 && mHeldMoves > 0)
++			onScroll(1);
++		mHeldMoves = 0;
+ 
+ 		mScrollVelocity = velocity;
+ 		mScrollTier = 0;
+@@ -265,8 +271,15 @@
+ 		}
+ 
+ 		// actually perform the scrolling
++		mHeld = true;
+ 		for(int i = 0; i < scrollCount; i++)
+ 			scroll(mScrollVelocity);
++		mHeld = false;
++		if(mScrollVelocity == 0 && mHeldMoves > 0) // ran into the end of the list
++		{
++			onScroll(1);
++			mHeldMoves = 0;
++		}
+ 	}
+ 
+ 	void listRenderTitleOverlay(const Transform4x4f& /*trans*/)
+@@ -324,7 +337,13 @@
+ 		}
+ 
+ 		if(cursor != mCursor)
+-			onScroll(absAmt);
++		{
++			// cab: while the stick is held, count the moves and sound once when it stops
++			if(!mHeld || Sound::cabEvery())
++				onScroll(absAmt);
++			else
++				mHeldMoves++;
++		}
+ 
+ 		mCursor = cursor;
+ 		onCursorChanged((mScrollTier > 0) ? CURSOR_SCROLLING : CURSOR_STOPPED);
+--- a/es-core/src/components/ImageGridComponent.h
++++ b/es-core/src/components/ImageGridComponent.h
+@@ -45,6 +45,22 @@
+ 	using IList<ImageGridData, T>::mWindow;
+ 
+ public:
++	// moves the first visible row up and all others down
++	void setFirstRowGap(float up, float down) { mGapUp = up; mGapDown = down; placeRows(); }
++	// keeps the first page still until the cursor leaves it, instead of centering the cursor
++	// the first row stays where it is and only the rows under it scroll
++	void setPinFirstRow(bool pin) { if (pin != mPinFirstRow) { mPinFirstRow = pin; updateTiles(false); } }
++	void setHoldFirstPage(bool hold) { mHoldFirstPage = hold; }
++	bool onFirstPage() const { return mStartPosition == 0; }
++	// cab: whole pages instead of row by row. A pinned first row is on every page
++	void setPages(bool pages) { mPages = pages; }
++	int cabRows() const { return std::max(1, mGridDimension.y() - 2 * EXTRAITEMS - (mPinFirstRow ? 1 : 0)); }
++	int cabLead() const { return mPinFirstRow ? std::min((int)mEntries.size(), mGridDimension.x()) : 0; }
++	int cabTotal() const { return (int)mEntries.size() - cabLead(); } // without the pinned ones
++	int cabFirst() const { return std::min(mStartPosition, cabTotal()); }
++	int cabSeen() const { return std::max(0, std::min(cabRows() * mGridDimension.x(), cabTotal() - cabFirst())); }
++	bool cabMore() { return isVertical() && cabTotal() > cabRows() * mGridDimension.x(); }
++
+ 	using IList<ImageGridData, T>::size;
+ 	using IList<ImageGridData, T>::isScrolling;
+ 	using IList<ImageGridData, T>::stopScrolling;
+@@ -64,12 +80,24 @@
+ 	ImageSource	getImageSource() { return mImageSource; };
+ 
+ protected:
+-	virtual void onScroll(int /*amt*/) override { if(!mScrollSound.empty()) Sound::get(mScrollSound)->play(); }
++	virtual void onScroll(int /*amt*/) override { Sound::cab("move"); }
+ 	virtual void onCursorChanged(const CursorState& state) override;
+ 
+ private:
+ 	// TILES
+ 	void buildTiles();
++	void placeRows();
++	std::vector<float> mTileBaseY;
++	float mGapUp = 0.0f, mGapDown = 0.0f;
++	bool mHoldFirstPage = false;
++	bool mPinFirstRow = false;
++	int cabEntry(int ti) // which entry a tile shows
++	{
++		const int cols = isVertical() ? mGridDimension.x() : 0;
++		if (!mPinFirstRow || cols <= 0 || ti / cols > EXTRAITEMS)
++			return mCabFirst + ti;
++		return ti / cols == EXTRAITEMS ? ti - EXTRAITEMS * cols : -1;
++	}
+ 	void updateTiles(bool allowAnimation = true, bool updateSelectedState = true);
+ 	void updateTileAtPos(int tilePos, int imgPos, bool allowAnimation, bool updateSelectedState);
+ 	void calcGridDimension();
+@@ -80,6 +108,7 @@
+ 
+ 	// IMAGES & ENTRIES
+ 	bool mEntriesDirty;
++	int mCabFirst = 0; // cab: which entry the first tile shows
+ 	int mLastCursor;
+ 	std::string mDefaultGameTexture;
+ 	std::string mDefaultFolderTexture;
+@@ -105,6 +134,7 @@
+ 	bool mAnimate;
+ 	bool mCenterSelection;
+ 	bool mScrollLoop;
++	bool mPages = false;
+ 	ScrollDirection mScrollDirection;
+ 	std::string mScrollSound;
+ 	ImageSource mImageSource;
+@@ -215,12 +245,21 @@
+ 		mEntriesDirty = false;
+ 	}
+ 
++	// cab: hearts on the favorites, looked up every time, so the button shows its effect at once
++	for (int ti = 0; ti < (int)mTiles.size(); ti++)
++	{
++		int i = cabEntry(ti), n = (int)mEntries.size();
++		if (isScrollLoop() && n > 0) i = (i % n + n) % n;
++		mTiles.at(ti)->setHeart(i >= 0 && i < n && mEntries.at(i).object->getType() == 1 && mEntries.at(i).object->metadata.get("favorite") == "true" && mEntries.at(i).object->getPath().find("-fav/") == std::string::npos);
++	}
++
+ 	// Create a clipRect to hide tiles used to buffer texture loading
+ 	float scaleX = trans.r0().x();
+ 	float scaleY = trans.r1().y();
+ 
+-	Vector2i pos((int)Math::round(trans.translation()[0]), (int)Math::round(trans.translation()[1]));
+-	Vector2i size((int)Math::round(mSize.x() * scaleX), (int)Math::round(mSize.y() * scaleY));
++	const float slack = mMargin.y() * 0.6f; // room for the selected tile, which is a little bigger than its row
++	Vector2i pos((int)Math::round(trans.translation()[0]) - (int)(mMargin.x() * 2), (int)Math::round(trans.translation()[1] - mGapUp - slack));
++	Vector2i size((int)Math::round(mSize.x() * scaleX) + (int)(mMargin.x() * 4), (int)Math::round(mSize.y() * scaleY + mGapUp + mGapDown + slack * 2));
+ 
+ 	Renderer::pushClipRect(pos, size);
+ 
+@@ -459,7 +498,11 @@
+ 
+ 	int firstVisibleCol = mStartPosition / dimOpposite;
+ 
+-	if ((col < centralCol || (col == 0 && col == centralCol)) && !mCenterSelection)
++	if (mPages && isVertical())
++		mStartPosition = std::max(0, col - (mPinFirstRow ? 1 : 0)) / cabRows() * cabRows() * dimOpposite;
++	else if (mHoldFirstPage)
++		mStartPosition = col < dimScrollable ? 0 : (col - dimScrollable + 1) * dimOpposite;
++	else if ((col < centralCol || (col == 0 && col == centralCol)) && !mCenterSelection)
+ 		mStartPosition = 0;
+ 	else if ((col - centralCol) > lastScroll && !mCenterSelection && !isScrollLoop())
+ 		mStartPosition = lastScroll * dimOpposite;
+@@ -524,6 +567,7 @@
+ {
+ 	mStartPosition = 0;
+ 	mTiles.clear();
++	mTileBaseY.clear();
+ 
+ 	calcGridDimension();
+ 
+@@ -576,8 +620,20 @@
+ 				tile->forceSize(mTileSize, mAutoLayoutZoom);
+ 
+ 			mTiles.push_back(tile);
++			mTileBaseY.push_back(tile->getPosition().y());
+ 		}
+ 	}
++	placeRows();
++}
++
++template<typename T>
++void ImageGridComponent<T>::placeRows()
++{
++	const int cols = isVertical() ? mGridDimension.x() : 0;
++	if (cols <= 0 || mTileBaseY.size() != mTiles.size())
++		return;
++	for (int i = 0; i < (int)mTiles.size(); i++)
++		mTiles[i]->setPosition(mTiles[i]->getPosition().x(), mTileBaseY[i] + (i / cols <= EXTRAITEMS ? -mGapUp : mGapDown));
+ }
+ 
+ template<typename T>
+@@ -610,8 +666,9 @@
+ 
+ 	// Update the tiles
+ 	int firstImg = mStartPosition - EXTRAITEMS * (isVertical() ? mGridDimension.x() : mGridDimension.y());
++	mCabFirst = firstImg;
+ 	for (int ti = 0; ti < (int)mTiles.size(); ti++)
+-		updateTileAtPos(ti, firstImg + ti, allowAnimation, updateSelectedState);
++		updateTileAtPos(ti, cabEntry(ti), allowAnimation, updateSelectedState);
+ 
+ 	if (updateSelectedState)
+ 		mLastCursor = mCursor;
+--- a/es-core/src/components/TextComponent.h
++++ b/es-core/src/components/TextComponent.h
+@@ -26,6 +26,7 @@
+ 	void setColor(unsigned int color);
+ 	void setHorizontalAlignment(Alignment align);
+ 	void setVerticalAlignment(Alignment align);
++	int lineCount() const { std::string t = mFont->wrapText(mText, mSize.x()); int n = 1; for(char c : t) n += c == '\n'; return n; }
+ 	void setLineSpacing(float spacing);
+ 	void setBackgroundColor(unsigned int color);
+ 	void setRenderBackground(bool render);
+--- a/es-core/src/renderers/Renderer.cpp
++++ b/es-core/src/renderers/Renderer.cpp
+@@ -1,3 +1,4 @@
++#include <cstdlib>
+ #include "renderers/Renderer.h"
+ 
+ #include "math/Transform4x4f.h"
+@@ -95,7 +96,7 @@
+ 
+ 		const unsigned int windowFlags = (Settings::getInstance()->getBool("Windowed") ? 0 : (Settings::getInstance()->getBool("FullscreenBorderless") ? SDL_WINDOW_BORDERLESS : SDL_WINDOW_FULLSCREEN)) | getWindowFlags();
+ 
+-		if((sdlWindow = SDL_CreateWindow("EmulationStation", SDL_WINDOWPOS_UNDEFINED_DISPLAY(displayIndex), SDL_WINDOWPOS_UNDEFINED_DISPLAY(displayIndex), windowWidth, windowHeight, windowFlags)) == nullptr)
++		if((sdlWindow = SDL_CreateWindow("EmulationStation", SDL_WINDOWPOS_UNDEFINED_DISPLAY(displayIndex), SDL_WINDOWPOS_UNDEFINED_DISPLAY(displayIndex), windowWidth * (getenv("ES_XSCALE") ? atoi(getenv("ES_XSCALE")) : 1), windowHeight, windowFlags)) == nullptr)
+ 		{
+ 			LOG(LogError) << "Error creating SDL window!\n\t" << SDL_GetError();
+ 			return false;
+--- a/es-core/src/renderers/Renderer_GL14.cpp
++++ b/es-core/src/renderers/Renderer_GL14.cpp
+@@ -1,6 +1,7 @@
+ #if defined(USE_OPENGL_14)
+ 
+ #include "renderers/Renderer.h"
++#include "CabEye.h"
+ #include "math/Transform4x4f.h"
+ #include "Log.h"
+ #include "Settings.h"
+@@ -10,8 +11,12 @@
+ 
+ //////////////////////////////////////////////////////////////////////////
+ 
++#include <cstdlib>
+ namespace Renderer
+ {
++	// cab: physical dots per menu dot on super-resolution CRT modes
++	static int xScale() { static const int s = getenv("ES_XSCALE") ? atoi(getenv("ES_XSCALE")) : 1; return s > 0 ? s : 1; }
++
+ 
+ #if defined(_DEBUG)
+ #define GL_CHECK_ERROR(Function) (Function, _GLCheckError(#Function))
+@@ -251,7 +256,7 @@
+ 	void setViewport(const Rect& _viewport)
+ 	{
+ 		// glViewport starts at the bottom left of the window
+-		GL_CHECK_ERROR(glViewport( _viewport.x, getWindowHeight() - _viewport.y - _viewport.h, _viewport.w, _viewport.h));
++		GL_CHECK_ERROR(glViewport( _viewport.x * xScale(), getWindowHeight() - _viewport.y - _viewport.h, _viewport.w * xScale(), _viewport.h));
+ 
+ 	} // setViewport
+ 
+@@ -266,7 +271,7 @@
+ 		else
+ 		{
+ 			// glScissor starts at the bottom left of the window
+-			GL_CHECK_ERROR(glScissor(_scissor.x, getWindowHeight() - _scissor.y - _scissor.h, _scissor.w, _scissor.h));
++			GL_CHECK_ERROR(glScissor(_scissor.x * xScale(), getWindowHeight() - _scissor.y - _scissor.h, _scissor.w * xScale(), _scissor.h));
+ 			GL_CHECK_ERROR(glEnable(GL_SCISSOR_TEST));
+ 		}
+ 
+@@ -297,6 +302,9 @@
+ 
+ 	void swapBuffers()
+ 	{
++		int eyeW = 0, eyeH = 0; // cab: the phone page
++		SDL_GL_GetDrawableSize(getSDLWindow(), &eyeW, &eyeH);
++		CabEye::look(eyeW, eyeH, [eyeW, eyeH](void* all) { glPixelStorei(GL_PACK_ALIGNMENT, 1); glReadPixels(0, 0, eyeW, eyeH, GL_RGBA, GL_UNSIGNED_BYTE, all); });
+ 		SDL_GL_SwapWindow(getSDLWindow());
+ 		GL_CHECK_ERROR(glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+ 
+--- a/es-core/src/renderers/Renderer_GL21.cpp
++++ b/es-core/src/renderers/Renderer_GL21.cpp
+@@ -1,6 +1,7 @@
+ #if defined(USE_OPENGL_21)
+ 
+ #include "renderers/Renderer.h"
++#include "CabEye.h"
+ #include "math/Transform4x4f.h"
+ #include "Log.h"
+ #include "Settings.h"
+@@ -10,8 +11,12 @@
+ 
+ //////////////////////////////////////////////////////////////////////////
+ 
++#include <cstdlib>
+ namespace Renderer
+ {
++	// cab: physical dots per menu dot on super-resolution CRT modes
++	static int xScale() { static const int s = getenv("ES_XSCALE") ? atoi(getenv("ES_XSCALE")) : 1; return s > 0 ? s : 1; }
++
+ 
+ #if defined(_DEBUG)
+ #define GL_CHECK_ERROR(Function) (Function, _GLCheckError(#Function))
+@@ -251,7 +256,7 @@
+ 	void setViewport(const Rect& _viewport)
+ 	{
+ 		// glViewport starts at the bottom left of the window
+-		GL_CHECK_ERROR(glViewport( _viewport.x, getWindowHeight() - _viewport.y - _viewport.h, _viewport.w, _viewport.h));
++		GL_CHECK_ERROR(glViewport( _viewport.x * xScale(), getWindowHeight() - _viewport.y - _viewport.h, _viewport.w * xScale(), _viewport.h));
+ 
+ 	} // setViewport
+ 
+@@ -266,7 +271,7 @@
+ 		else
+ 		{
+ 			// glScissor starts at the bottom left of the window
+-			GL_CHECK_ERROR(glScissor(_scissor.x, getWindowHeight() - _scissor.y - _scissor.h, _scissor.w, _scissor.h));
++			GL_CHECK_ERROR(glScissor(_scissor.x * xScale(), getWindowHeight() - _scissor.y - _scissor.h, _scissor.w * xScale(), _scissor.h));
+ 			GL_CHECK_ERROR(glEnable(GL_SCISSOR_TEST));
+ 		}
+ 
+@@ -297,6 +302,9 @@
+ 
+ 	void swapBuffers()
+ 	{
++		int eyeW = 0, eyeH = 0; // cab: the phone page
++		SDL_GL_GetDrawableSize(getSDLWindow(), &eyeW, &eyeH);
++		CabEye::look(eyeW, eyeH, [eyeW, eyeH](void* all) { glPixelStorei(GL_PACK_ALIGNMENT, 1); glReadPixels(0, 0, eyeW, eyeH, GL_RGBA, GL_UNSIGNED_BYTE, all); });
+ 		SDL_GL_SwapWindow(getSDLWindow());
+ 		GL_CHECK_ERROR(glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+ 
+--- a/es-core/src/renderers/Renderer_GLES10.cpp
++++ b/es-core/src/renderers/Renderer_GLES10.cpp
+@@ -10,8 +10,12 @@
+ 
+ //////////////////////////////////////////////////////////////////////////
+ 
++#include <cstdlib>
+ namespace Renderer
+ {
++	// cab: physical dots per menu dot on super-resolution CRT modes
++	static int xScale() { static const int s = getenv("ES_XSCALE") ? atoi(getenv("ES_XSCALE")) : 1; return s > 0 ? s : 1; }
++
+ 
+ #if defined(_DEBUG)
+ #define GL_CHECK_ERROR(Function) (Function, _GLCheckError(#Function))
+@@ -251,7 +255,7 @@
+ 	void setViewport(const Rect& _viewport)
+ 	{
+ 		// glViewport starts at the bottom left of the window
+-		GL_CHECK_ERROR(glViewport( _viewport.x, getWindowHeight() - _viewport.y - _viewport.h, _viewport.w, _viewport.h));
++		GL_CHECK_ERROR(glViewport( _viewport.x * xScale(), getWindowHeight() - _viewport.y - _viewport.h, _viewport.w * xScale(), _viewport.h));
+ 
+ 	} // setViewport
+ 
+@@ -266,7 +270,7 @@
+ 		else
+ 		{
+ 			// glScissor starts at the bottom left of the window
+-			GL_CHECK_ERROR(glScissor(_scissor.x, getWindowHeight() - _scissor.y - _scissor.h, _scissor.w, _scissor.h));
++			GL_CHECK_ERROR(glScissor(_scissor.x * xScale(), getWindowHeight() - _scissor.y - _scissor.h, _scissor.w * xScale(), _scissor.h));
+ 			GL_CHECK_ERROR(glEnable(GL_SCISSOR_TEST));
+ 		}
+ 

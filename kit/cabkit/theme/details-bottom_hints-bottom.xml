@@ -1,0 +1,30 @@
+<theme><formatVersion>7</formatVersion>
+<view name="system"><image name="bg" extra="true"><pos>0.00000 0.00000</pos><size>1.00000 1.00000</size><path>./art/white.png</path><color>1B0F1EFF</color><zIndex>1</zIndex></image>
+<image name="div" extra="true"><pos>0.06667 0.90938</pos><size>0.86667 0.00313</size><path>./art/white.png</path><color>4A3054FF</color><zIndex>1</zIndex></image>
+<image name="b1" extra="true"><pos>0.00000 0.60625</pos><size>1.00000 0.00625</size><path>./art/white.png</path><color>FF5A2AFF</color><zIndex>1</zIndex></image>
+<image name="b2" extra="true"><pos>0.00000 0.61250</pos><size>1.00000 0.00625</size><path>./art/white.png</path><color>FFC531FF</color><zIndex>1</zIndex></image>
+<image name="b3" extra="true"><pos>0.00000 0.61875</pos><size>1.00000 0.00625</size><path>./art/white.png</path><color>25B7B0FF</color><zIndex>1</zIndex></image>
+<carousel name="systemcarousel"><type>horizontal</type><pos>0 0.4</pos><size>1 0.2</size><color>00000000</color><logoSize>0.9 0.1</logoSize><maxLogoCount>1</maxLogoCount></carousel><text name="logoText"><fontPath>./art/PressStart2P.ttf</fontPath><fontSize>0.05000</fontSize><color>FFC531</color><alignment>center</alignment></text><text name="systemInfo"><fontPath>./art/Tiny5.ttf</fontPath><fontSize>0.02500</fontSize><color>FFFFFF</color><backgroundColor>00000000</backgroundColor></text><helpsystem name="help"><pos>0 1.9</pos></helpsystem></view>
+<view name="basic,detailed,video,grid"><image name="bg" extra="true"><pos>0.00000 0.00000</pos><size>1.00000 1.00000</size><path>./art/white.png</path><color>1B0F1EFF</color><zIndex>1</zIndex></image>
+<image name="div" extra="true"><pos>0.06667 0.90938</pos><size>0.86667 0.00313</size><path>./art/white.png</path><color>4A3054FF</color><zIndex>1</zIndex></image>
+<image name="b1" extra="true"><pos>0.00000 0.60625</pos><size>1.00000 0.00625</size><path>./art/white.png</path><color>FF5A2AFF</color><zIndex>1</zIndex></image>
+<image name="b2" extra="true"><pos>0.00000 0.61250</pos><size>1.00000 0.00625</size><path>./art/white.png</path><color>FFC531FF</color><zIndex>1</zIndex></image>
+<image name="b3" extra="true"><pos>0.00000 0.61875</pos><size>1.00000 0.00625</size><path>./art/white.png</path><color>25B7B0FF</color><zIndex>1</zIndex></image>
+<imagegrid name="gamegrid"><pos>0.05833 0.05000</pos><size>0.88333 0.52187</size><margin>0.01667 0.01625</margin><padding>0 0 0 0</padding><autoLayout>3 6</autoLayout><autoLayoutSelectedZoom>1.088235</autoLayoutSelectedZoom><imageSource>marquee</imageSource><animate>false</animate><zIndex>20</zIndex></imagegrid>
+<gridtile name="default"><padding>1.001 1</padding><imageColor>FFFFFFD9</imageColor><backgroundImage>./art/none.png</backgroundImage><backgroundColor>FFFFFFFF</backgroundColor></gridtile>
+<gridtile name="selected"><padding>4 2</padding><imageColor>FFFFFFFF</imageColor><backgroundImage>./art/sel.png</backgroundImage><backgroundColor>FFFFFFFF</backgroundColor></gridtile>
+
+<image name="header_band"><origin>0 0</origin><pos>0.00000 0.01875</pos><size>1.00000 0.10000</size><path>./art/band.png</path><zIndex>5</zIndex></image>
+<text name="md_genre"><fontPath>./art/PressStart2P.ttf</fontPath><fontSize>0.02500</fontSize><color>FFC531</color><pos>0.03333 0.65000</pos><size>0.93333 0.03125</size><alignment>center</alignment><forceUppercase>1</forceUppercase><zIndex>40</zIndex></text>
+<video name="md_video"><pos>0.50000 0.79531</pos><size>1.00000 0.22187</size><delay>0</delay><showSnapshotNoVideo>true</showSnapshotNoVideo><showSnapshotDelay>true</showSnapshotDelay><zIndex>30</zIndex></video>
+<image name="md_image"><origin>0.5 0.5</origin><pos>0.15833 0.79656</pos><maxSize>0.24917 0.18687</maxSize><zIndex>10</zIndex></image>
+<text name="md_name"><fontPath>./art/PressStart2P.ttf</fontPath><fontSize>0.02500</fontSize><color>FFC531</color><pos>0.31667 0.70937</pos><size>0.65000 0.07500</size><alignment>left</alignment><zIndex>10</zIndex></text>
+<datetime name="md_releasedate"><fontPath>./art/PressStart2P.ttf</fontPath><fontSize>0.05000</fontSize><color>FFFFFF</color><format>%Y</format><pos>0.31667 0.78750</pos><size>0.65000 0.05312</size><zIndex>10</zIndex></datetime>
+<text name="md_developer"><fontPath>./art/Tiny5.ttf</fontPath><fontSize>0.02500</fontSize><color>E8D8C8</color><pos>0.31667 0.84062</pos><size>0.65000 0.02813</size><forceUppercase>1</forceUppercase><zIndex>10</zIndex></text>
+<text name="md_description"><fontPath>./art/Tiny5.ttf</fontPath><fontSize>0.02500</fontSize><color>25D0C8</color><pos>0.31667 0.87187</pos><size>0.65000 0.07500</size><forceUppercase>1</forceUppercase><zIndex>10</zIndex></text>
+<text name="md_publisher"><fontPath>./art/Tiny5.ttf</fontPath><fontSize>0.02500</fontSize><color>A08A90</color><pos>0.03333 6.25000</pos><size>0.93333 0.02813</size><alignment>center</alignment><zIndex>40</zIndex></text>
+<text name="md_players"><fontPath>./art/Tiny5.ttf</fontPath><fontSize>0.02500</fontSize><color>E8D8C8</color><pos>2 2</pos></text>
+<text name="logoText"><pos>2 2</pos></text><text name="md_lbl_rating"><pos>2 2</pos></text><text name="md_lbl_releasedate"><pos>2 2</pos></text><text name="md_lbl_developer"><pos>2 2</pos></text><text name="md_lbl_publisher"><pos>2 2</pos></text><text name="md_lbl_genre"><pos>2 2</pos></text><text name="md_lbl_players"><pos>2 2</pos></text><text name="md_lbl_lastplayed"><pos>2 2</pos></text><text name="md_lbl_playcount"><pos>2 2</pos></text><text name="md_playcount"><pos>2 2</pos></text>
+<rating name="md_rating"><pos>2 2</pos></rating><datetime name="md_lastplayed"><pos>2 2</pos></datetime><image name="md_marquee"><pos>2 2</pos><maxSize>0.4 0.2</maxSize><visible>false</visible></image><image name="logo"><pos>2 2</pos></image>
+<helpsystem name="help"><pos>0 1.9</pos></helpsystem></view>
+</theme>

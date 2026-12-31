@@ -1,0 +1,9 @@
+name: check
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    container: python:3.7-slim   # the version on RetroPie 4.8
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m unittest discover -s tests -v

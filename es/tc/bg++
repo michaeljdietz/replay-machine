@@ -1,0 +1,2 @@
+#!/bin/sh
+exec arm-linux-gnueabihf-g++-9 --sysroot=/root/rp/root -nostdinc -nostdinc++ -isystem /root/rp/root/usr/include/c++/8 -isystem /root/rp/root/usr/include/arm-linux-gnueabihf/c++/8 -isystem /usr/lib/gcc-cross/arm-linux-gnueabihf/9/include -isystem /root/rp/root/usr/include/arm-linux-gnueabihf -isystem /root/rp/root/usr/include -B/root/rp/root/usr/lib/arm-linux-gnueabihf -L/root/rp/root/usr/lib/gcc/arm-linux-gnueabihf/8 -w "$@"

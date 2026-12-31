@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>ReplayMachine</title>
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#1b0f1e" />
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <div id="door">
+      <form>
+        <h1 id="dt">ReplayMachine</h1>
+        <div class="stripe"></div>
+        <p id="dp">One moment…</p>
+        <input
+          id="pw"
+          type="text"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="4"
+          aria-label="PIN"
+          autocomplete="off"
+          hidden
+        />
+        <p id="dw" hidden>
+          <b>Your PIN is sent as plain text over your network.</b> Don't use one that also opens something
+          important, like your phone or your bank account.
+        </p>
+        <button id="go" hidden>Come in</button>
+        <p id="no" role="status"></p>
+      </form>
+    </div>
+    <div id="desk" hidden>
+      <header>
+        <button id="back" hidden>Back</button>
+        <h1 id="dn">ReplayMachine</h1>
+      </header>
+      <div class="stripe"></div>
+      <div id="here"></div>
+    </div>
+    <div id="say" role="status" hidden></div>
+    <div id="app" hidden>
+      <div id="top">
+        <button id="home">Back</button><span id="name">ReplayMachine</span><span id="ms"></span
+        ><button id="snd">Sound on</button><button id="open">Games</button>
+      </div>
+      <div id="box">
+        <canvas id="film" hidden></canvas><img id="pic" alt="The cab's menu" hidden />
+        <div id="msg"></div>
+        <div id="fix" hidden>
+          <p>Drag the buttons to where they are on the cab. Tap one to change its size.</p>
+          <button id="was">Start over</button><button id="ok">Done</button>
+        </div>
+      </div>
+      <div id="pad">
+        <div id="stick" aria-label="Stick"><div id="knob"></div></div>
+        <div id="btns">
+          <button class="b" id="b0" data-h="b0" aria-label="Button 1"></button
+          ><button class="b" id="b1" data-h="b1" aria-label="Button 2"></button
+          ><button class="b" id="b2" data-h="b2" aria-label="Button 3"></button>
+        </div>
+        <div id="mini">
+          <button data-h="coin">Coin</button><button data-h="start">1P</button
+          ><button data-h="start2">2P</button><button data-h="leave" id="quit">Leave game</button>
+        </div>
+      </div>
+    </div>
+    <div id="more" hidden>
+      <header>
+        <h1>Games</h1>
+        <button id="shut">Close</button>
+      </header>
+      <div class="stripe"></div>
+      <div class="row">
+        <div id="me">
+          <span>This phone is player</span>
+          <div id="who" role="group" aria-label="Which player this is"></div>
+        </div>
+        <button id="set">Cab settings</button><button id="turn">Turn picture</button
+        ><button id="lay">Arrange buttons</button
+        ><input
+          id="find"
+          type="search"
+          placeholder="Find a game"
+          aria-label="Find a game"
+          autocomplete="off"
+        />
+      </div>
+      <div id="list"></div>
+    </div>
+    <script src="/jsmpeg.js"></script>
+    <script src="/library.js"></script>
+    <script src="/app.js"></script>
+  </body>
+</html>
